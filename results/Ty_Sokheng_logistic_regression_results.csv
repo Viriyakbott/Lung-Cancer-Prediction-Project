@@ -1,0 +1,2 @@
+Model,Best_Parameters,Train_Accuracy,CV_Score_F1_Macro,Test_Accuracy,Precision,Recall,F1-Score,F1-Macro,ROC-AUC,Training_Time_Seconds
+Logistic Regression,"{'C': 0.01, 'class_weight': 'balanced', 'solver': 'lbfgs'}",0.664875,0.6435,0.67,0.820794,0.665066,0.734769,0.649073,0.743949,0.0399
