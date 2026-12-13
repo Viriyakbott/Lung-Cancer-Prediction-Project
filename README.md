@@ -1,1 +1,1 @@
-# Diabetes-Prediction-Project
+# Lung-Cancer-Prediction-Project
