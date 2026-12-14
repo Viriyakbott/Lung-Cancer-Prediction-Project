@@ -34,10 +34,10 @@ MODEL_SPECS = {
         "file": "best_model.joblib",
         "is_pipeline": True,
         "owner": "Roth Thavrak",
-        "badge": "Recommended • Best ROC-AUC (0.7605)",
+        "badge": "Recommended • Best ROC-AUC (0.7604)",
         "summary": (
-            "Ensemble of 200 regularized decision trees (max_depth=20, min_samples_leaf=10). "
-            "Delivers the strongest probability ranking (0.7605 ROC-AUC) and high Recall (89.93%) "
+            "Ensemble of 300 regularized decision trees (max_depth=15, min_samples_split=10, min_samples_leaf=10). "
+            "Delivers the strongest probability ranking (0.7604 ROC-AUC), highest F1-Score (0.8255), and high Recall (90.25%) "
             "for early clinical triage."
         ),
     },
@@ -55,20 +55,20 @@ MODEL_SPECS = {
         "file": "best_svm_model.joblib",
         "is_pipeline": False,
         "owner": "Saroeun Vannreach",
-        "badge": "Highest Recall (0.9041)",
+        "badge": "High Recall (0.9041)",
         "summary": (
-            "Calibrated LinearSVC (Platt scaling via 5-fold CV). Achieves the highest sensitivity "
-            "(90.41% Recall) for catching high-risk patients."
+            "Calibrated LinearSVC (Platt scaling via 5-fold CV). Achieves high sensitivity "
+            "(90.41% Recall) and 0.8198 F1-Score for catching high-risk patients."
         ),
     },
     "Logistic Regression": {
         "file": "best_logistic_regression_model.joblib",
         "is_pipeline": False,
         "owner": "Ty Sokheng",
-        "badge": "Highest Precision (0.8208)",
+        "badge": "Highest Recall (0.9376)",
         "summary": (
-            "Class-balanced linear classifier (C=0.01, lbfgs). Ultra-fast with zero overfitting "
-            "and direct odds/coefficient interpretability, trading Recall (0.6651) for higher Precision."
+            "L2-regularized linear classifier (C=0.001, lbfgs). Ultra-fast with zero overfitting, "
+            "direct coefficient interpretability, and the highest Recall (93.76%) with 0.8251 F1-Score."
         ),
     },
     "Gaussian Naive Bayes": {
@@ -151,7 +151,17 @@ def load_benchmark_results() -> pd.DataFrame:
     """Load each member's saved test evaluation CSV and prepend the baseline."""
     rows = [DUMMY_BASELINE]
     owner_map = {name: spec["owner"] for name, spec in MODEL_SPECS.items()}
-    for csv_path in sorted(RESULTS_DIR.glob("*.csv")):
+    member_csvs = [
+        "Prak_Viriyakbott_Decision_Tree_Result.csv",
+        "Roth_Thavrak_Random_Forest.csv",
+        "Saroeun_Vannreach_svm_results.csv",
+        "Tong_Sokhan_Gaussian_NB_Result.csv",
+        "Ty_Sokheng_logistic_regression_results.csv",
+    ]
+    for csv_name in member_csvs:
+        csv_path = RESULTS_DIR / csv_name
+        if not csv_path.exists():
+            continue
         df = pd.read_csv(csv_path)
         for _, row in df.iterrows():
             model_name = str(row["Model"])
@@ -727,7 +737,7 @@ def main():
                 }
             ).highlight_max(
                 subset=["Accuracy", "Precision", "F1-Score", "ROC-AUC"],
-                color="#D1FAE5",
+                props="background-color: #D1FAE5; color: #064E3B; font-weight: 700;",
             ),
             width="stretch",
             hide_index=True,
@@ -758,9 +768,9 @@ def main():
             st.markdown("#### Why Random Forest Is Recommended")
             st.markdown(
                 """
-                - **Best Probability Ranking:** Achieves the highest **ROC-AUC (0.7605)** across all 5 models.
-                - **High Screening Sensitivity:** **89.93% Recall** minimizes missed positive patients compared to Logistic Regression (66.51%) and GaussianNB (81.45%).
-                - **Balanced F1 & Generalization:** **0.8245 F1-Score** with low train/test gap (+0.0394), while **Decision Tree (Depth 5)** serves as the transparent rule-based runner-up (**0.8249 F1**, **0.7551 AUC**).
+                - **Best Probability Ranking:** Achieves the highest **ROC-AUC (0.7604)** and highest **F1-Score (0.8255)** across all 5 models.
+                - **High Screening Sensitivity:** **90.25% Recall** minimizes missed positive patients while keeping stronger overall balance (0.7604 AUC) than Logistic Regression (0.7428 AUC) and GaussianNB (0.7344 AUC).
+                - **Low Generalization Gap:** **0.7378 Accuracy** with low train/test gap (+0.0384), while **Decision Tree (Depth 5)** serves as the transparent rule-based runner-up (**0.8249 F1**, **0.7551 AUC**).
                 """
             )
         with c_lim:
