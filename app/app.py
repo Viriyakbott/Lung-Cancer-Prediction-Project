@@ -8,6 +8,7 @@ Run with:
 
 from __future__ import annotations
 
+from io import BytesIO
 import warnings
 from pathlib import Path
 
@@ -29,26 +30,49 @@ RAW_DATA_PATH = BASE_DIR / "data" / "raw" / "lung_cancer_dataset.csv"
 AGE_BINS = [17, 39, 59, 79, 100]
 AGE_LABELS = ["18-39", "40-59", "60-79", "80-100"]
 
+REQUIRED_FEATURES = [
+    "age",
+    "gender",
+    "pack_years",
+    "radon_exposure",
+    "asbestos_exposure",
+    "secondhand_smoke_exposure",
+    "copd_diagnosis",
+    "alcohol_consumption",
+    "family_history",
+]
+OPTIONAL_DATASET_COLS = {"patient_id", "lung_cancer"}
+ALLOWED_CATEGORICAL_VALUES = {
+    "gender": {"Female", "Male"},
+    "radon_exposure": {"Low", "Medium", "High"},
+    "asbestos_exposure": {"Yes", "No"},
+    "secondhand_smoke_exposure": {"Yes", "No"},
+    "copd_diagnosis": {"Yes", "No"},
+    "alcohol_consumption": {"Moderate", "Heavy", "None", "None / Not Reported"},
+    "family_history": {"Yes", "No"},
+}
+
 MODEL_SPECS = {
-    "Random Forest": {
+    "Decision Tree": {
         "file": "best_model.joblib",
         "is_pipeline": True,
+        "owner": "Prak Viriyakbott",
+        "badge": "Recommended • Highest Accuracy (0.7381) & Explainable Rules",
+        "summary": (
+            "Single pruned decision tree (max_depth=5, entropy criterion, min_samples_leaf=50). "
+            "Achieves the highest Accuracy (0.7381), strong Recall (89.76%) and F1-Score (0.8249), "
+            "zero overfitting, and transparent Yes/No clinical rules."
+        ),
+    },
+    "Random Forest": {
+        "file": "best_random_forest_model.joblib",
+        "is_pipeline": False,
         "owner": "Roth Thavrak",
-        "badge": "Recommended • Best ROC-AUC (0.7604)",
+        "badge": "Runner-Up • Highest ROC-AUC (0.7604)",
         "summary": (
             "Ensemble of 300 regularized decision trees (max_depth=15, min_samples_split=10, min_samples_leaf=10). "
             "Delivers the strongest probability ranking (0.7604 ROC-AUC), highest F1-Score (0.8255), and high Recall (90.25%) "
             "for early clinical triage."
-        ),
-    },
-    "Decision Tree": {
-        "file": "best_decision_tree_model.joblib",
-        "is_pipeline": False,
-        "owner": "Prak Viriyakbott",
-        "badge": "Most Explainable • Depth-5 Rules",
-        "summary": (
-            "Single pruned decision tree (max_depth=5, entropy criterion). Matches Random Forest "
-            "in F1-Score (0.8249) and Accuracy (0.7381) with zero overfitting and transparent Yes/No rules."
         ),
     },
     "SVM (Linear)": {
@@ -134,7 +158,7 @@ DUMMY_BASELINE = {
 # Cached Loaders (No Training at Runtime)
 # ---------------------------------------------------------------------------
 @st.cache_resource(show_spinner="Loading saved models...")
-def load_artifacts():
+def load_artifacts(cache_key: tuple[tuple[str, float], ...]):
     """Load saved preprocessor and all 5 pre-trained joblib models."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", InconsistentVersionWarning)
@@ -144,6 +168,16 @@ def load_artifacts():
             model_path = MODELS_DIR / spec["file"]
             loaded_models[name] = joblib.load(model_path)
     return preprocessor, loaded_models
+
+
+def get_models_cache_key() -> tuple[tuple[str, float], ...]:
+    """Return file mtimes so Streamlit invalidates cache when joblib files change."""
+    files = ["preprocessor.joblib"] + [spec["file"] for spec in MODEL_SPECS.values()]
+    return tuple(
+        (fname, (MODELS_DIR / fname).stat().st_mtime)
+        for fname in files
+        if (MODELS_DIR / fname).exists()
+    )
 
 
 @st.cache_data
@@ -196,14 +230,103 @@ def compute_age_group(age_series: pd.Series) -> pd.Series:
 def prepare_raw_dataframe(df_in: pd.DataFrame) -> pd.DataFrame:
     """Normalize incoming DataFrame and add the engineered age_group feature."""
     df = df_in.copy()
+    for col in ALLOWED_CATEGORICAL_VALUES:
+        if col in df.columns:
+            df[col] = df[col].astype(str).str.strip()
     if "alcohol_consumption" in df.columns:
         df["alcohol_consumption"] = df["alcohol_consumption"].replace(
-            {"None / Not Reported": np.nan, "None": np.nan, "": np.nan}
+            {"None / Not Reported": np.nan, "None": np.nan, "nan": np.nan, "": np.nan}
         )
     df["age"] = pd.to_numeric(df["age"], errors="coerce").clip(18, 100)
     df["pack_years"] = pd.to_numeric(df["pack_years"], errors="coerce").clip(0.0, 100.0)
     df["age_group"] = compute_age_group(df["age"])
     return df
+
+
+def validate_csv_upload(uploaded_file) -> tuple[pd.DataFrame | None, list[str]]:
+    """Strictly validate CSV file format, required features, and row values."""
+    errors: list[str] = []
+
+    if not uploaded_file.name.lower().endswith(".csv"):
+        return None, ["Invalid file format: file must have a `.csv` extension."]
+
+    raw_bytes = uploaded_file.getvalue()
+    if not raw_bytes or not raw_bytes.strip():
+        return None, ["Invalid file format: uploaded CSV file is empty."]
+
+    try:
+        df = pd.read_csv(BytesIO(raw_bytes), keep_default_na=False, dtype=str)
+    except (UnicodeDecodeError, pd.errors.EmptyDataError, pd.errors.ParserError, ValueError) as exc:
+        return None, [f"Invalid CSV format — could not parse file: {exc}"]
+
+    if df.empty or len(df) == 0:
+        return None, ["Invalid CSV content: file contains headers only and 0 patient rows."]
+
+    df.columns = [str(c).strip() for c in df.columns]
+    if len(df.columns) != len(set(df.columns)):
+        errors.append("Invalid CSV header: duplicate column names detected.")
+
+    unnamed_cols = [c for c in df.columns if not c or c.startswith("Unnamed:")]
+    if unnamed_cols:
+        errors.append(f"Invalid CSV header: blank or unnamed columns detected ({', '.join(unnamed_cols)}).")
+
+    missing_cols = [c for c in REQUIRED_FEATURES if c not in df.columns]
+    if missing_cols:
+        errors.append(f"Missing required feature columns: {', '.join(missing_cols)}.")
+
+    unexpected_cols = [
+        c for c in df.columns if c not in set(REQUIRED_FEATURES) | OPTIONAL_DATASET_COLS
+    ]
+    if unexpected_cols:
+        errors.append(
+            "Unexpected columns not matching dataset schema: "
+            f"{', '.join(unexpected_cols)}."
+        )
+
+    if errors:
+        return None, errors
+
+    # Check completeness & domain constraints for all 9 required features
+    for col in REQUIRED_FEATURES:
+        series = df[col].astype(str).str.strip()
+        empty_rows = df.index[series == ""].tolist()
+        if empty_rows:
+            sample_rows = ", ".join(str(r + 1) for r in empty_rows[:5])
+            errors.append(
+                f"Column `{col}` has {len(empty_rows)} blank/unfulfilled cell(s) (CSV data row(s): {sample_rows})."
+            )
+
+    if not errors:
+        age_vals = pd.to_numeric(df["age"].str.strip(), errors="coerce")
+        bad_age = df.index[age_vals.isna() | (age_vals < 18) | (age_vals > 100)].tolist()
+        if bad_age:
+            sample_rows = ", ".join(str(r + 1) for r in bad_age[:5])
+            errors.append(
+                f"Column `age` must be numeric between 18 and 100 ({len(bad_age)} invalid row(s): {sample_rows})."
+            )
+
+        pack_vals = pd.to_numeric(df["pack_years"].str.strip(), errors="coerce")
+        bad_pack = df.index[pack_vals.isna() | (pack_vals < 0.0) | (pack_vals > 100.0)].tolist()
+        if bad_pack:
+            sample_rows = ", ".join(str(r + 1) for r in bad_pack[:5])
+            errors.append(
+                f"Column `pack_years` must be numeric between 0 and 100 ({len(bad_pack)} invalid row(s): {sample_rows})."
+            )
+
+        for col, allowed_vals in ALLOWED_CATEGORICAL_VALUES.items():
+            vals = df[col].str.strip()
+            invalid_mask = ~vals.isin(allowed_vals)
+            if invalid_mask.any():
+                bad_vals = sorted(vals[invalid_mask].unique().tolist())[:5]
+                errors.append(
+                    f"Column `{col}` contains invalid value(s) {bad_vals}. "
+                    f"Allowed: {sorted(allowed_vals)}."
+                )
+
+    if errors:
+        return None, errors
+
+    return df, []
 
 
 def predict_with_model(
@@ -214,7 +337,6 @@ def predict_with_model(
     threshold: float = 0.50,
 ) -> tuple[np.ndarray, np.ndarray, pd.DataFrame]:
     """Run inference using saved joblib model(s) without retraining."""
-    spec = MODEL_SPECS[model_name]
     model_obj = loaded_models[model_name]
 
     feature_names = preprocessor.get_feature_names_out()
@@ -224,7 +346,11 @@ def predict_with_model(
         index=df_features.index,
     )
 
-    estimator = model_obj.named_steps["classifier"] if spec["is_pipeline"] else model_obj
+    estimator = (
+        model_obj.named_steps["classifier"]
+        if hasattr(model_obj, "named_steps")
+        else model_obj
+    )
     probs_all = estimator.predict_proba(X_proc)
 
     yes_idx = list(estimator.classes_).index("Yes")
@@ -237,9 +363,12 @@ def get_model_feature_signals(
     model_name: str, loaded_models: dict, feature_names: list[str]
 ) -> tuple[pd.DataFrame, str]:
     """Extract global feature importance or signed linear weights for explanation."""
-    spec = MODEL_SPECS[model_name]
     model_obj = loaded_models[model_name]
-    estimator = model_obj.named_steps["classifier"] if spec["is_pipeline"] else model_obj
+    estimator = (
+        model_obj.named_steps["classifier"]
+        if hasattr(model_obj, "named_steps")
+        else model_obj
+    )
 
     clean_names = [
         f.replace("num__", "").replace("cat__", "").replace("_", " ")
@@ -353,89 +482,195 @@ st.set_page_config(
 st.markdown(
     """
     <style>
+    /* Executive clinical layout & theme-adaptive surfaces */
+    .block-container {
+        padding-top: 1.4rem;
+        padding-bottom: 2.5rem;
+        max-width: 1280px;
+    }
     .hero-banner {
-        background: linear-gradient(135deg, #0B2E28 0%, #114B40 60%, #156154 100%);
+        background: linear-gradient(135deg, #07221D 0%, #0D3D34 55%, #115E50 100%);
         padding: 1.4rem 1.8rem;
-        border-radius: 12px;
+        border-radius: 14px;
         color: #FFFFFF;
-        margin-bottom: 1.2rem;
-        border-left: 6px solid #34D399;
+        margin-bottom: 1.25rem;
+        border: 1px solid rgba(52, 211, 153, 0.25);
+        border-left: 6px solid #10B981;
+        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        gap: 1rem;
+        flex-wrap: wrap;
     }
     .hero-kicker {
-        font-size: 0.78rem;
+        font-size: 0.74rem;
         letter-spacing: 0.12em;
         text-transform: uppercase;
-        color: #A7F3D0;
-        font-weight: 600;
-        margin-bottom: 0.25rem;
+        color: #6EE7B7;
+        font-weight: 700;
+        margin-bottom: 0.28rem;
     }
     .hero-title {
-        font-size: 1.85rem;
+        font-size: 1.75rem;
         font-weight: 700;
         margin: 0;
         line-height: 1.2;
         color: #FFFFFF;
     }
     .hero-sub {
-        font-size: 0.95rem;
+        font-size: 0.9rem;
         color: #D1FAE5;
-        margin-top: 0.4rem;
+        margin-top: 0.35rem;
         margin-bottom: 0;
     }
+    .hero-badge {
+        background: rgba(255, 255, 255, 0.1);
+        border: 1px solid rgba(167, 243, 208, 0.3);
+        color: #ECFDF5;
+        padding: 0.45rem 0.85rem;
+        border-radius: 999px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        white-space: nowrap;
+    }
+    .result-card-high, .result-card-low {
+        border-radius: 12px;
+        padding: 1.2rem 1.35rem;
+        margin-bottom: 0.95rem;
+        transition: all 0.25s ease;
+    }
     .result-card-high {
-        background: #FEF2F2;
-        border: 1.5px solid #FCA5A5;
-        border-left: 8px solid #DC2626;
-        border-radius: 10px;
-        padding: 1.15rem 1.3rem;
-        margin-bottom: 0.9rem;
+        background: rgba(220, 38, 38, 0.11);
+        border: 1px solid rgba(239, 68, 68, 0.35);
+        border-left: 6px solid #EF4444;
     }
     .result-card-low {
-        background: #ECFDF5;
-        border: 1.5px solid #6EE7B7;
-        border-left: 8px solid #059669;
-        border-radius: 10px;
-        padding: 1.15rem 1.3rem;
-        margin-bottom: 0.9rem;
+        background: rgba(16, 185, 129, 0.11);
+        border: 1px solid rgba(16, 185, 129, 0.35);
+        border-left: 6px solid #10B981;
     }
-    .result-label {
-        font-size: 0.78rem;
+    .result-label-high {
+        font-size: 0.75rem;
         font-weight: 700;
-        letter-spacing: 0.08em;
+        letter-spacing: 0.09em;
         text-transform: uppercase;
-        margin-bottom: 0.2rem;
+        color: #F87171;
+        margin-bottom: 0.22rem;
     }
-    .result-headline-high {
-        font-size: 1.35rem;
+    .result-label-low {
+        font-size: 0.75rem;
+        font-weight: 700;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: #34D399;
+        margin-bottom: 0.22rem;
+    }
+    .result-headline {
+        font-size: 1.32rem;
         font-weight: 800;
-        color: #991B1B;
+        color: var(--text-color);
         margin: 0 0 0.35rem 0;
     }
-    .result-headline-low {
-        font-size: 1.35rem;
-        font-weight: 800;
-        color: #065F46;
-        margin: 0 0 0.35rem 0;
+    .result-body {
+        margin: 0;
+        color: var(--text-color);
+        opacity: 0.9;
+        font-size: 0.92rem;
+        line-height: 1.45;
+    }
+    .gauge-wrap {
+        background: var(--secondary-background-color);
+        border: 1px solid rgba(128, 128, 128, 0.22);
+        border-radius: 12px;
+        padding: 0.8rem 1rem;
+        margin-bottom: 0.95rem;
+    }
+    .gauge-labels {
+        display: flex;
+        justify-content: space-between;
+        font-size: 0.78rem;
+        color: var(--text-color);
+        opacity: 0.82;
+        font-weight: 600;
     }
     .gauge-track {
         width: 100%;
-        height: 14px;
-        background: #E5E7EB;
+        height: 12px;
+        background: rgba(128, 128, 128, 0.25);
         border-radius: 999px;
-        overflow: hidden;
+        overflow: visible;
         position: relative;
-        margin: 0.45rem 0 0.25rem 0;
+        margin: 0.5rem 0 0.2rem 0;
+    }
+    .gauge-fill {
+        height: 100%;
+        border-radius: 999px;
+        transition: width 0.35s ease, background-color 0.25s ease;
+    }
+    .gauge-threshold {
+        position: absolute;
+        top: -5px;
+        width: 3px;
+        height: 22px;
+        background: var(--text-color);
+        border-radius: 2px;
+        transition: left 0.25s ease;
     }
     .age-pill {
         display: inline-block;
-        background: #E6F4F1;
-        color: #0F3D36;
-        border: 1px solid #99D5C9;
+        background: rgba(16, 185, 129, 0.14);
+        color: #34D399;
+        border: 1px solid rgba(16, 185, 129, 0.35);
         padding: 0.22rem 0.65rem;
         border-radius: 999px;
-        font-size: 0.82rem;
+        font-size: 0.76rem;
         font-weight: 600;
         margin-top: 0.25rem;
+        white-space: nowrap;
+    }
+    .risk-chip-row {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.45rem;
+        margin: 0.35rem 0 0.9rem 0;
+    }
+    .risk-chip {
+        background: var(--secondary-background-color);
+        border: 1px solid rgba(128, 128, 128, 0.25);
+        border-radius: 999px;
+        padding: 0.28rem 0.72rem;
+        font-size: 0.8rem;
+        color: var(--text-color);
+    }
+    .rec-card {
+        background: rgba(16, 185, 129, 0.1);
+        border: 1px solid rgba(16, 185, 129, 0.3);
+        border-left: 5px solid #10B981;
+        border-radius: 12px;
+        padding: 1.05rem 1.3rem;
+        margin-top: 0.6rem;
+        color: var(--text-color);
+    }
+    .rec-card h4 {
+        color: #34D399;
+        margin-top: 0;
+        margin-bottom: 0.5rem;
+        font-size: 1.05rem;
+    }
+    .rec-card ul {
+        margin-bottom: 0;
+        padding-left: 1.2rem;
+        line-height: 1.55;
+    }
+    .app-footer {
+        margin-top: 2rem;
+        padding-top: 0.9rem;
+        border-top: 1px solid rgba(128, 128, 128, 0.2);
+        font-size: 0.8rem;
+        color: var(--text-color);
+        opacity: 0.65;
+        text-align: center;
     }
     </style>
     """,
@@ -448,19 +683,22 @@ st.markdown(
 # ---------------------------------------------------------------------------
 def main():
     init_session_state()
-    preprocessor, loaded_models = load_artifacts()
+    preprocessor, loaded_models = load_artifacts(get_models_cache_key())
     bench_df = load_benchmark_results()
 
     # Hero Banner
     st.markdown(
         """
         <div class="hero-banner">
-            <div class="hero-kicker">Fundamentals of Machine Learning • CADT Institute of Digital Technology</div>
-            <h1 class="hero-title">Lung Cancer Risk Prediction — Early Screening Triage</h1>
-            <p class="hero-sub">
-                Live inference powered by pre-trained <code>joblib</code> pipelines (50,000-patient cohort, 80/20 stratified split)
-                to prioritize patients for urgent low-dose CT screening.
-            </p>
+            <div>
+                <div class="hero-kicker">Fundamentals of Machine Learning • CADT Institute of Digital Technology</div>
+                <h1 class="hero-title">Lung Cancer Risk Prediction — Early Screening Triage</h1>
+                <p class="hero-sub">
+                    Live inference powered by pre-trained <code>joblib</code> models (50,000-patient cohort, 80/20 stratified split)
+                    to prioritize patients for urgent low-dose CT screening.
+                </p>
+            </div>
+            <div class="hero-badge">5 Models Loaded • Live Inference</div>
         </div>
         """,
         unsafe_allow_html=True,
@@ -473,17 +711,17 @@ def main():
             "Active Prediction Model",
             options=list(MODEL_SPECS.keys()),
             index=0,
-            help="Defaults to the team's recommended Random Forest pipeline.",
+            help="Defaults to the team's recommended Decision Tree pipeline.",
         )
         spec = MODEL_SPECS[selected_model]
         st.caption(f"**Owner:** {spec['owner']}  \n**Status:** {spec['badge']}")
         st.info(spec["summary"])
 
         st.divider()
-        st.subheader("Presentation Quick Presets")
-        st.caption("Click a preset from Slide 13 to populate the patient form:")
+        st.subheader("Quick Patient Presets")
+        st.caption("Click a preset to auto-fill the patient form:")
         for preset_label in PRESETS:
-            if st.button(preset_label, width="stretch"):
+            if st.button(preset_label, width="stretch", key=f"sb_{preset_label}"):
                 apply_preset(preset_label)
                 st.rerun()
 
@@ -498,7 +736,7 @@ def main():
         )
         st.caption(
             "Loaded from `models/` without retraining. "
-            "In clinical screening, missing a positive case (False Negative) is costlier than a follow-up scan."
+            "Lower thresholds catch more positive cases; higher thresholds reduce false alarms."
         )
 
     tab_live, tab_compare, tab_batch = st.tabs(
@@ -513,72 +751,94 @@ def main():
     # TAB 1: Live Patient Screening
     # -----------------------------------------------------------------------
     with tab_live:
+        # Quick 1-click preset bar right on the main canvas
+        p_cols = st.columns([0.9, 1, 1, 1], vertical_alignment="center")
+        with p_cols[0]:
+            st.markdown("**Quick Fill:**")
+        for idx, preset_label in enumerate(PRESETS):
+            short_label = preset_label.split(" (")[0]
+            if p_cols[idx + 1].button(short_label, width="stretch", key=f"main_{preset_label}"):
+                apply_preset(preset_label)
+                st.rerun()
+
         col_form, col_output = st.columns([1.05, 1.25], gap="large")
 
         with col_form:
-            st.subheader("Patient Clinical & Exposure Profile")
-            st.caption("Enter demographics, smoking history, and environmental/medical risk factors.")
+            with st.container(border=True):
+                st.subheader("Patient Clinical & Exposure Profile")
+                st.caption("Adjust sliders or tap options below — predictions update live.")
 
-            c1, c2 = st.columns(2)
-            with c1:
-                age = st.slider("Age (years)", min_value=18, max_value=100, key="age")
-                age_grp = str(compute_age_group(pd.Series([age])).iloc[0])
-                st.markdown(
-                    f'<span class="age-pill">Engineered age_group: {age_grp}</span>',
-                    unsafe_allow_html=True,
-                )
-            with c2:
-                gender = st.selectbox("Gender", options=["Female", "Male"], key="gender")
+                c1, c2 = st.columns(2)
+                with c1:
+                    age = st.slider("Age (years)", min_value=18, max_value=100, key="age")
+                    age_grp = str(compute_age_group(pd.Series([age])).iloc[0])
+                    st.markdown(
+                        f'<span class="age-pill">Age Group: {age_grp}</span>',
+                        unsafe_allow_html=True,
+                    )
+                with c2:
+                    gender = st.segmented_control(
+                        "Gender",
+                        options=["Female", "Male"],
+                        key="gender",
+                        selection_mode="single",
+                    ) or "Female"
 
-            pack_years = st.slider(
-                "Smoking History (Pack-Years)",
-                min_value=0.0,
-                max_value=100.0,
-                step=0.5,
-                key="pack_years",
-                help="Packs smoked per day × years smoked. Top predictor in EDA and tree models.",
-            )
-
-            st.markdown("##### Environmental & Medical History")
-            c3, c4 = st.columns(2)
-            with c3:
-                radon_exposure = st.selectbox(
-                    "Radon Exposure",
-                    options=["Low", "Medium", "High"],
-                    key="radon_exposure",
-                )
-                asbestos_exposure = st.selectbox(
-                    "Asbestos Exposure",
-                    options=["No", "Yes"],
-                    key="asbestos_exposure",
-                )
-                secondhand_smoke = st.selectbox(
-                    "Secondhand Smoke Exposure",
-                    options=["No", "Yes"],
-                    key="secondhand_smoke_exposure",
-                )
-            with c4:
-                copd_diagnosis = st.selectbox(
-                    "COPD Diagnosis",
-                    options=["No", "Yes"],
-                    key="copd_diagnosis",
-                )
-                family_history = st.selectbox(
-                    "Family History of Lung Cancer",
-                    options=["No", "Yes"],
-                    key="family_history",
-                )
-                alcohol_consumption = st.selectbox(
-                    "Alcohol Consumption",
-                    options=["Moderate", "Heavy", "None / Not Reported"],
-                    key="alcohol_consumption",
+                pack_years = st.slider(
+                    "Smoking History (Pack-Years)",
+                    min_value=0.0,
+                    max_value=100.0,
+                    step=0.5,
+                    key="pack_years",
+                    help="Packs smoked per day × years smoked. Top predictor in EDA and models.",
                 )
 
-            if alcohol_consumption == "None / Not Reported":
-                st.caption(
-                    "Note: In the shared training pipeline, missing/`None` alcohol entries are "
-                    "mode-imputed to `Heavy` (documented as a pipeline limitation on Slide 12)."
-                )
+                st.divider()
+                st.markdown("##### Environmental & Medical History")
+                c3, c4 = st.columns(2)
+                with c3:
+                    radon_exposure = st.segmented_control(
+                        "Radon Exposure",
+                        options=["Low", "Medium", "High"],
+                        key="radon_exposure",
+                        selection_mode="single",
+                    ) or "Low"
+                    asbestos_exposure = st.segmented_control(
+                        "Asbestos Exposure",
+                        options=["No", "Yes"],
+                        key="asbestos_exposure",
+                        selection_mode="single",
+                    ) or "No"
+                    secondhand_smoke = st.segmented_control(
+                        "Secondhand Smoke",
+                        options=["No", "Yes"],
+                        key="secondhand_smoke_exposure",
+                        selection_mode="single",
+                    ) or "No"
+                with c4:
+                    copd_diagnosis = st.segmented_control(
+                        "COPD Diagnosis",
+                        options=["No", "Yes"],
+                        key="copd_diagnosis",
+                        selection_mode="single",
+                    ) or "No"
+                    family_history = st.segmented_control(
+                        "Family History",
+                        options=["No", "Yes"],
+                        key="family_history",
+                        selection_mode="single",
+                    ) or "No"
+                    alcohol_consumption = st.selectbox(
+                        "Alcohol Consumption",
+                        options=["Moderate", "Heavy", "None / Not Reported"],
+                        key="alcohol_consumption",
+                    )
+
+                if alcohol_consumption == "None / Not Reported":
+                    st.caption(
+                        "Note: In the shared preprocessing pipeline, missing/`None` alcohol entries "
+                        "are mode-imputed to `Heavy`."
+                    )
 
         # Build input DataFrame and run prediction
         patient_raw = {
@@ -608,9 +868,9 @@ def main():
                 st.markdown(
                     f"""
                     <div class="result-card-high">
-                        <div class="result-label" style="color:#B91C1C;">Predicted Class: YES (High Risk)</div>
-                        <p class="result-headline-high">Priority Low-Dose CT Screening Referral</p>
-                        <p style="margin:0;color:#7F1D1D;font-size:0.93rem;">
+                        <div class="result-label-high">Predicted Class: YES (High Risk)</div>
+                        <p class="result-headline">Priority Low-Dose CT Screening Referral</p>
+                        <p class="result-body">
                             Estimated lung cancer risk probability is <strong>{prob_yes * 100:.1f}%</strong>
                             (above the {threshold * 100:.0f}% triage threshold). Clinician should prioritize
                             diagnostic follow-up and low-dose CT imaging.
@@ -619,14 +879,14 @@ def main():
                     """,
                     unsafe_allow_html=True,
                 )
-                bar_color = "#DC2626"
+                bar_color = "#EF4444"
             else:
                 st.markdown(
                     f"""
                     <div class="result-card-low">
-                        <div class="result-label" style="color:#047857;">Predicted Class: NO (Low Risk)</div>
-                        <p class="result-headline-low">Standard Preventive Guidance</p>
-                        <p style="margin:0;color:#064E3B;font-size:0.93rem;">
+                        <div class="result-label-low">Predicted Class: NO (Low Risk)</div>
+                        <p class="result-headline">Standard Preventive Guidance</p>
+                        <p class="result-body">
                             Estimated lung cancer risk probability is <strong>{prob_yes * 100:.1f}%</strong>
                             (below the {threshold * 100:.0f}% triage threshold). Routine preventive counseling
                             and standard periodic checkups are recommended.
@@ -635,18 +895,21 @@ def main():
                     """,
                     unsafe_allow_html=True,
                 )
-                bar_color = "#059669"
+                bar_color = "#10B981"
 
-            # Risk Gauge Bar
+            # Dynamic Risk Gauge Bar with live threshold marker
             st.markdown(
                 f"""
-                <div style="display:flex;justify-content:space-between;font-size:0.82rem;color:#374151;font-weight:600;">
-                    <span>0% (No Risk)</span>
-                    <span>Threshold: {threshold * 100:.0f}%</span>
-                    <span>100% (High Risk)</span>
-                </div>
-                <div class="gauge-track">
-                    <div style="width:{prob_yes * 100:.1f}%;height:100%;background:{bar_color};border-radius:999px;"></div>
+                <div class="gauge-wrap">
+                    <div class="gauge-labels">
+                        <span>0% (No Risk)</span>
+                        <span>Cutoff: {threshold * 100:.0f}%</span>
+                        <span>100% (High Risk)</span>
+                    </div>
+                    <div class="gauge-track">
+                        <div class="gauge-fill" style="width:{prob_yes * 100:.1f}%;background:{bar_color};"></div>
+                        <div class="gauge-threshold" style="left:{threshold * 100:.0f}%;" title="Threshold {threshold * 100:.0f}%"></div>
+                    </div>
                 </div>
                 """,
                 unsafe_allow_html=True,
@@ -657,18 +920,19 @@ def main():
             m2.metric("Low-Risk Probability (No)", f"{prob_no * 100:.1f}%")
             m3.metric("Active Model", selected_model)
 
-            # Patient Risk Factors Summary
+            # Patient Risk Factors Summary as clean chips
             st.markdown("##### Key Patient Risk Drivers")
             risk_factors = identify_patient_risk_factors(patient_raw)
             if risk_factors:
-                factor_cols = st.columns(2)
-                for idx, (title, detail) in enumerate(risk_factors):
-                    with factor_cols[idx % 2]:
-                        st.markdown(f"- **{title}:** {detail}")
+                chips_html = "".join(
+                    f'<span class="risk-chip"><strong>{title}:</strong> {detail}</span>'
+                    for title, detail in risk_factors
+                )
+                st.markdown(f'<div class="risk-chip-row">{chips_html}</div>', unsafe_allow_html=True)
             else:
                 st.success("No major elevated smoking, clinical, or environmental risk factors reported.")
 
-            # All 5 Models Consensus
+            # All 5 Models Consensus with visual probability bar
             with st.expander("Compare All 5 Team Models on This Patient", expanded=True):
                 consensus_rows = []
                 for mname, mspec in MODEL_SPECS.items():
@@ -680,13 +944,21 @@ def main():
                             "Model": mname,
                             "Owner": mspec["owner"],
                             "Prediction": "High Risk (Yes)" if mpred[0] == "Yes" else "Low Risk (No)",
-                            "Risk Probability": f"{mprob[0] * 100:.1f}%",
+                            "Risk Probability": float(mprob[0]) * 100.0,
                         }
                     )
                 st.dataframe(
                     pd.DataFrame(consensus_rows),
                     width="stretch",
                     hide_index=True,
+                    column_config={
+                        "Risk Probability": st.column_config.ProgressColumn(
+                            "Risk Probability",
+                            format="%.1f%%",
+                            min_value=0.0,
+                            max_value=100.0,
+                        )
+                    },
                 )
 
         # Bottom Explanation Section
@@ -698,7 +970,7 @@ def main():
         if not sig_df.empty:
             chart = (
                 alt.Chart(sig_df)
-                .mark_bar(cornerRadiusEnd=4)
+                .mark_bar(cornerRadiusEnd=5)
                 .encode(
                     x=alt.X("Value:Q", title=sig_subtitle),
                     y=alt.Y("Feature:N", sort="-x", title="Preprocessed Feature"),
@@ -726,6 +998,19 @@ def main():
             "plus the shared `DummyClassifier` baseline."
         )
 
+        # Top KPI Highlight Cards
+        best_acc_row = bench_df.loc[bench_df["Accuracy"].idxmax()]
+        best_auc_row = bench_df.loc[bench_df["ROC-AUC"].idxmax()]
+        best_f1_row = bench_df.loc[bench_df["F1-Score"].idxmax()]
+        non_dummy = bench_df[~bench_df["Model"].str.contains("Dummy", case=False)]
+        best_rec_row = non_dummy.loc[non_dummy["Recall"].idxmax()]
+
+        k1, k2, k3, k4 = st.columns(4)
+        k1.metric("Best Accuracy", f"{best_acc_row['Accuracy']:.4f}", best_acc_row["Model"])
+        k2.metric("Best ROC-AUC", f"{best_auc_row['ROC-AUC']:.4f}", best_auc_row["Model"])
+        k3.metric("Best F1-Score", f"{best_f1_row['F1-Score']:.4f}", best_f1_row["Model"])
+        k4.metric("Best Model Recall", f"{best_rec_row['Recall']:.4f}", best_rec_row["Model"])
+
         st.dataframe(
             bench_df.style.format(
                 {
@@ -743,45 +1028,59 @@ def main():
             hide_index=True,
         )
 
-        melted = bench_df.melt(
-            id_vars=["Model", "Owner"],
-            value_vars=["Accuracy", "Precision", "Recall", "F1-Score", "ROC-AUC"],
-            var_name="Metric",
-            value_name="Score",
-        )
-        comp_chart = (
-            alt.Chart(melted)
-            .mark_bar(cornerRadiusTopLeft=3, cornerRadiusTopRight=3)
-            .encode(
-                x=alt.X("Metric:N", sort=["Accuracy", "Precision", "Recall", "F1-Score", "ROC-AUC"]),
-                y=alt.Y("Score:Q", scale=alt.Scale(domain=[0, 1.05])),
-                color=alt.Color("Model:N", legend=alt.Legend(orient="bottom")),
-                xOffset="Model:N",
-                tooltip=["Model", "Owner", "Metric", alt.Tooltip("Score:Q", format=".4f")],
+        metric_focus = st.segmented_control(
+            "Chart View",
+            options=["All Metrics", "Accuracy", "Precision", "Recall", "F1-Score", "ROC-AUC"],
+            default="All Metrics",
+            selection_mode="single",
+        ) or "All Metrics"
+
+        if metric_focus == "All Metrics":
+            melted = bench_df.melt(
+                id_vars=["Model", "Owner"],
+                value_vars=["Accuracy", "Precision", "Recall", "F1-Score", "ROC-AUC"],
+                var_name="Metric",
+                value_name="Score",
             )
-            .properties(height=380)
-        )
+            comp_chart = (
+                alt.Chart(melted)
+                .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+                .encode(
+                    x=alt.X("Metric:N", sort=["Accuracy", "Precision", "Recall", "F1-Score", "ROC-AUC"]),
+                    y=alt.Y("Score:Q", scale=alt.Scale(domain=[0, 1.05])),
+                    color=alt.Color("Model:N", legend=alt.Legend(orient="bottom")),
+                    xOffset="Model:N",
+                    tooltip=["Model", "Owner", "Metric", alt.Tooltip("Score:Q", format=".4f")],
+                )
+                .properties(height=360)
+            )
+        else:
+            comp_chart = (
+                alt.Chart(bench_df)
+                .mark_bar(cornerRadiusEnd=5)
+                .encode(
+                    x=alt.X(f"{metric_focus}:Q", scale=alt.Scale(domain=[0, 1.05]), title=metric_focus),
+                    y=alt.Y("Model:N", sort="-x"),
+                    color=alt.Color("Model:N", legend=None),
+                    tooltip=["Model", "Owner", alt.Tooltip(f"{metric_focus}:Q", format=".4f")],
+                )
+                .properties(height=290)
+            )
         st.altair_chart(comp_chart, width="stretch")
 
-        c_rec, c_lim = st.columns(2, gap="large")
-        with c_rec:
-            st.markdown("#### Why Random Forest Is Recommended")
-            st.markdown(
-                """
-                - **Best Probability Ranking:** Achieves the highest **ROC-AUC (0.7604)** and highest **F1-Score (0.8255)** across all 5 models.
-                - **High Screening Sensitivity:** **90.25% Recall** minimizes missed positive patients while keeping stronger overall balance (0.7604 AUC) than Logistic Regression (0.7428 AUC) and GaussianNB (0.7344 AUC).
-                - **Low Generalization Gap:** **0.7378 Accuracy** with low train/test gap (+0.0384), while **Decision Tree (Depth 5)** serves as the transparent rule-based runner-up (**0.8249 F1**, **0.7551 AUC**).
-                """
-            )
-        with c_lim:
-            st.markdown("#### Honest Limitations & Future Work")
-            st.markdown(
-                """
-                - **Missing Alcohol Encoding:** 33.32% of `alcohol_consumption` entries were `NaN` (likely `"None"`) and imputed to `"Heavy"` in preprocessing; preserving `"None"` as an explicit category would reduce noise.
-                - **Feature Ceiling (~0.76 AUC):** Survey/exposure history alone lacks CT imaging, spirometry (FEV1), or lab biomarkers.
-                - **Class Imbalance (68.7% Yes):** Unweighted trees achieve ~90% Recall with lower specificity on `No` (~39%), making probability threshold calibration valuable per clinic capacity.
-                """
-            )
+        st.markdown(
+            """
+            <div class="rec-card">
+                <h4>Why Decision Tree Is Recommended</h4>
+                <ul>
+                    <li><strong>Highest Accuracy &amp; Near-Top F1:</strong> Achieves the best <strong>Accuracy (0.7381)</strong> and <strong>0.8249 F1-Score</strong> (essentially tied with Random Forest's 0.8255).</li>
+                    <li><strong>Transparent Clinical Rules &amp; Zero Overfitting:</strong> Depth-5 pruning produces clear Yes/No thresholds clinicians can audit, with zero overfitting (train 0.7363 vs. test 0.7381).</li>
+                    <li><strong>High Screening Sensitivity:</strong> <strong>89.76% Recall</strong> and <strong>0.7551 ROC-AUC</strong> catch high-risk patients reliably while being faster and simpler to explain than <strong>Random Forest</strong> (300 trees, 0.7604 AUC).</li>
+                </ul>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
 
     # -----------------------------------------------------------------------
     # TAB 3: Batch CSV Triage
@@ -789,17 +1088,30 @@ def main():
     with tab_batch:
         st.subheader("Batch Patient Screening (CSV Upload)")
         st.caption(
-            "Upload a CSV containing patient records (columns: `age`, `gender`, `pack_years`, "
-            "`radon_exposure`, `asbestos_exposure`, `secondhand_smoke_exposure`, `copd_diagnosis`, "
-            "`alcohol_consumption`, `family_history`) to score every patient at once."
+            "Strict upload validation: CSV must contain all 9 required features with complete, "
+            "valid values (`age` 18–100, `pack_years` 0–100, valid categorical labels) before predictions run."
         )
 
-        col_up, col_sample = st.columns([2, 1])
+        template_df = pd.DataFrame(
+            [
+                PRESETS["Low-Risk Profile (Slide Ex. 1)"],
+                PRESETS["High-Risk Profile (Slide Ex. 2)"],
+                PRESETS["Borderline / Moderate Profile"],
+            ]
+        )[REQUIRED_FEATURES]
+
+        col_up, col_tpl, col_sample = st.columns([1.8, 1.0, 1.2], vertical_alignment="bottom")
         with col_up:
             uploaded_file = st.file_uploader("Upload patient CSV", type=["csv"])
+        with col_tpl:
+            st.download_button(
+                label="Download CSV Template",
+                data=template_df.to_csv(index=False).encode("utf-8"),
+                file_name="lung_cancer_batch_template.csv",
+                mime="text/csv",
+                width="stretch",
+            )
         with col_sample:
-            st.write("")
-            st.write("")
             use_sample = st.button(
                 "Load 15 Sample Patients from Dataset",
                 width="stretch",
@@ -808,53 +1120,80 @@ def main():
 
         batch_df = None
         if uploaded_file is not None:
-            batch_df = pd.read_csv(uploaded_file)
+            validated_df, validation_errors = validate_csv_upload(uploaded_file)
+            if validation_errors:
+                st.error(
+                    "CSV upload rejected — file must pass format, feature, and value checks before prediction:\n\n"
+                    + "\n".join(f"- {err}" for err in validation_errors)
+                )
+            else:
+                st.success(
+                    f"CSV verified: `{uploaded_file.name}` passed format, all 9 required features, "
+                    f"and completeness checks ({len(validated_df)} patient rows)."
+                )
+                batch_df = validated_df
         elif use_sample and RAW_DATA_PATH.exists():
-            batch_df = pd.read_csv(RAW_DATA_PATH).sample(15, random_state=42)
+            batch_df = pd.read_csv(RAW_DATA_PATH, keep_default_na=False).sample(15, random_state=42)
 
         if batch_df is not None:
-            required_cols = [
-                "age",
-                "gender",
-                "pack_years",
-                "radon_exposure",
-                "asbestos_exposure",
-                "secondhand_smoke_exposure",
-                "copd_diagnosis",
-                "alcohol_consumption",
-                "family_history",
-            ]
-            missing_cols = [c for c in required_cols if c not in batch_df.columns]
-            if missing_cols:
-                st.error(f"Uploaded CSV is missing required columns: {', '.join(missing_cols)}")
-            else:
-                prepared = prepare_raw_dataframe(batch_df[required_cols])
-                b_preds, b_probs, _ = predict_with_model(
-                    selected_model, prepared, preprocessor, loaded_models, threshold=threshold
-                )
-                out_df = batch_df.copy()
-                out_df["predicted_risk"] = b_preds
-                out_df["risk_probability_pct"] = (b_probs * 100).round(2)
-                out_df["triage_action"] = np.where(
-                    b_preds == "Yes",
-                    "Priority Low-Dose CT Screening",
-                    "Standard Preventive Guidance",
-                )
+            prepared = prepare_raw_dataframe(batch_df[REQUIRED_FEATURES])
+            b_preds, b_probs, _ = predict_with_model(
+                selected_model, prepared, preprocessor, loaded_models, threshold=threshold
+            )
+            out_df = batch_df.copy()
+            out_df["predicted_risk"] = b_preds
+            out_df["risk_probability_pct"] = (b_probs * 100).round(2)
+            out_df["triage_action"] = np.where(
+                b_preds == "Yes",
+                "Priority Low-Dose CT Screening",
+                "Standard Preventive Guidance",
+            )
 
-                n_total = len(out_df)
-                n_high = int((b_preds == "Yes").sum())
-                b1, b2, b3 = st.columns(3)
-                b1.metric("Patients Screened", n_total)
-                b2.metric("High-Risk Flagged (Yes)", n_high)
-                b3.metric("Low-Risk (No)", n_total - n_high)
+            n_total = len(out_df)
+            n_high = int((b_preds == "Yes").sum())
+            b1, b2, b3 = st.columns(3)
+            b1.metric("Patients Screened", n_total)
+            b2.metric("High-Risk Flagged (Yes)", n_high, f"{(n_high / n_total) * 100:.1f}%")
+            b3.metric("Low-Risk (No)", n_total - n_high, f"{((n_total - n_high) / n_total) * 100:.1f}%")
 
-                st.dataframe(out_df, width="stretch", hide_index=True)
-                st.download_button(
-                    label="Download Triaged Predictions CSV",
-                    data=out_df.to_csv(index=False).encode("utf-8"),
-                    file_name="lung_cancer_triage_predictions.csv",
-                    mime="text/csv",
-                )
+            filter_choice = st.segmented_control(
+                "Filter Table",
+                options=["All Patients", "High-Risk Only", "Low-Risk Only"],
+                default="All Patients",
+                selection_mode="single",
+            ) or "All Patients"
+
+            view_df = out_df
+            if filter_choice == "High-Risk Only":
+                view_df = out_df[out_df["predicted_risk"] == "Yes"]
+            elif filter_choice == "Low-Risk Only":
+                view_df = out_df[out_df["predicted_risk"] == "No"]
+
+            st.dataframe(
+                view_df,
+                width="stretch",
+                hide_index=True,
+                column_config={
+                    "risk_probability_pct": st.column_config.ProgressColumn(
+                        "Risk Probability (%)",
+                        format="%.1f%%",
+                        min_value=0.0,
+                        max_value=100.0,
+                    )
+                },
+            )
+            st.download_button(
+                label="Download Triaged Predictions CSV",
+                data=out_df.to_csv(index=False).encode("utf-8"),
+                file_name="lung_cancer_triage_predictions.csv",
+                mime="text/csv",
+            )
+
+    st.markdown(
+        '<div class="app-footer">Fundamentals of Machine Learning • CADT Institute of Digital Technology • '
+        'Educational Screening Triage Prototype (not for clinical diagnosis)</div>',
+        unsafe_allow_html=True,
+    )
 
 
 if __name__ == "__main__":
