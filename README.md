@@ -32,11 +32,11 @@
 
 | Name | GitHub Username | Algorithm | Notebook | Shared Tasks |
 |---|---|---|---|---|
-| **Roth Thavrak** (`IDTB110327`) | *[Update GitHub username]* | Random Forest | `notebooks/02_Roth_Thavrak_Random_Forest.ipynb` | Data inspection, missing/duplicate check, target check, `age_group` feature engineering, slides |
-| **Ty Sokheng** (`IDTB110016`) | *[Update GitHub username]* | Logistic Regression | `notebooks/02_Ty_Sokheng_Logistic_Regression.ipynb` | EDA visualizations (5 charts + observations), slides |
+| **Roth Thavrak** (`IDTB110327`) | `Therealthavrak` | Random Forest | `notebooks/02_Roth_Thavrak_Random_Forest.ipynb` | Data inspection, missing/duplicate check, target check, `age_group` feature engineering, slides |
+| **Ty Sokheng** (`IDTB110016`) | `Vincere-33` | Logistic Regression | `notebooks/02_Ty_Sokheng_Logistic_Regression.ipynb` | EDA visualizations (5 charts + observations), slides |
 | **Prak Viriyakbott** (`IDTB110127`) | `Viriyakbott` | Decision Tree | `notebooks/02_Prak_Viriyakbott_Decision_Tree.ipynb` | Repository setup, group comparison (`03_comparison.ipynb`), demo app, slides |
-| **Saroeun Vannreach** (`IDTB110334`) | *[Update GitHub username]* | SVM (Linear) | `notebooks/02_Saroeun_Vannreach_SVM.ipynb` | Stratified 80/20 split, `ColumnTransformer` preprocessing pipeline, saved `data/processed/` |
-| **Tong Sokhan** (`IDTB110314`) | *[Update GitHub username]* | Gaussian Naive Bayes | `notebooks/02_Tong_Sokhan_GaussianNB.ipynb` | `DummyClassifier` baseline evaluation & classification report |
+| **Saroeun Vannreach** (`IDTB110334`) | `Reannie12` | SVM (Linear) | `notebooks/02_Saroeun_Vannreach_SVM.ipynb` | Stratified 80/20 split, `ColumnTransformer` preprocessing pipeline, saved `data/processed/` |
+| **Tong Sokhan** (`IDTB110314`) | `sokhantong117` | Gaussian Naive Bayes | `notebooks/02_Tong_Sokhan_GaussianNB.ipynb` | `DummyClassifier` baseline evaluation & classification report |
 
 ---
 
