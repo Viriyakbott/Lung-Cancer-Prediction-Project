@@ -1,0 +1,11 @@
+age,gender,pack_years,radon_exposure,asbestos_exposure,secondhand_smoke_exposure,copd_diagnosis,alcohol_consumption,family_history
+28,Female,2.0,Low,No,No,No,Moderate,No
+68,Male,65.0,High,Yes,Yes,Yes,Heavy,Yes
+56,Male,28.0,Medium,No,Yes,No,Moderate,Yes
+34,Female,0.5,Low,No,No,No,None,No
+74,Male,78.5,High,Yes,Yes,Yes,Heavy,No
+45,Female,18.0,Medium,No,No,No,Moderate,Yes
+62,Male,42.0,High,No,Yes,Yes,None,Yes
+23,Male,5.0,Low,No,No,No,Moderate,No
+81,Female,55.0,Medium,Yes,Yes,Yes,Heavy,Yes
+50,Female,12.5,Low,No,Yes,No,None,No
